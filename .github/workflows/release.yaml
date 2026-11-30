@@ -2,19 +2,50 @@ name: publish release
 on:
   release:
     types: [ published ]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing release tag to build and publish, for example v3.2.0"
+        required: true
+        type: string
 jobs:
   release:
     runs-on: ubuntu-latest
     concurrency: blazemeter_test
     steps:
       - uses: actions/checkout@v2
+        with:
+          # A manual run builds the current master. A published release keeps
+          # the commit GitHub selected for that event.
+          ref: ${{ github.event_name == 'workflow_dispatch' && 'master' || github.sha }}
       - name: Setup Java 1.8
         uses: actions/setup-java@v1
         with:
           java-version: 1.8
       - name: Get version
         id: version
-        run: echo "release_version=${GITHUB_REF#refs/tags/v}" >> $GITHUB_ENV
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            REF="$INPUT_TAG"
+          else
+            REF="$GITHUB_REF"
+          fi
+          REF="${REF#refs/tags/}"
+          VERSION="${REF#v}"
+          if [ -z "$VERSION" ]; then
+            echo "A release tag is required, for example v3.2.0"
+            exit 1
+          fi
+          git fetch --tags --quiet origin
+          if ! git rev-parse --verify --quiet "refs/tags/v${VERSION}" >/dev/null; then
+            echo "Tag v${VERSION} does not exist"
+            exit 1
+          fi
+          echo "release_version=${VERSION}" >> "$GITHUB_ENV"
+          echo "release_tag=refs/tags/v${VERSION}" >> "$GITHUB_ENV"
       - name: Check version
         run: .github/semver-check.sh ${{ env.release_version }}
       - name: set maven project version
@@ -31,7 +62,7 @@ jobs:
           repo_token: ${{ secrets.GITHUB_TOKEN }}
           file: target/*.jar
           file_glob: true
-          tag: ${{ github.ref }}
+          tag: ${{ env.release_tag }}
       - name: publish to Nexus
         run: .github/maven-central-deploy.sh
         env:
